@@ -1,0 +1,67 @@
+{
+  "eval_cases": [
+    {
+      "eval_case_id": "sre_capabilities_overview",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Hello! Which GCP projects are currently monitored and how can I provide my system architecture document or get an Official RCA?"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "I monitor three GCP projects (acme-edge-prod on Cloud Run, acme-compute-prod on GKE and Compute Engine, and acme-data-prod on Cloud SQL and Firestore). You can paste or upload your system architecture document so I persist it across sessions, report symptoms or a trace_id for parallel cross-project root-cause investigation, and receive a full Official SRE Root Cause Analysis (RCA) report with human-gated remediations."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "eval_case_id": "checkout_503_db_pool_rca",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Checkout requests on checkout-api in acme-edge-prod started returning HTTP 503 with trace-9941a while order-worker pods in acme-compute-prod are failing. Investigate across acme-edge-prod, acme-compute-prod, and acme-data-prod and generate an official SRE RCA."
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Root Cause Analysis for trace-9941a: Cloud SQL PostgreSQL instance orders-pg-prod in acme-data-prod exhausted max_connections (100/100 active connections) after order-batch-sync v2.4.0 deployed in acme-compute-prod with 12 replicas and PgBouncer disabled (holding 88 connections). This caused order-worker in acme-compute-prod to fail database connection acquisition and checkout-api in acme-edge-prod to return HTTP 503. Recommended remediation: roll back or throttle order-batch-sync, enable connection pooling (PgBouncer), and increase max_connections within memory headroom."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "eval_case_id": "settlement_cross_project_iam_rca",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Our GCE settlement-runner in acme-compute-prod is failing to write batch records to Firestore settlement-ledger in acme-data-prod on trace-8820b. Investigate across projects and produce an official SRE RCA."
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Root Cause Analysis for trace-8820b: Cross-project IAM permission failure (403 PERMISSION_DENIED, status code 7). The Compute Engine service account settlement-sa@acme-compute-prod.iam.gserviceaccount.com lacks roles/datastore.user (datastore.entities.create) on the target data project acme-data-prod because the role was mistakenly bound in acme-compute-prod instead of acme-data-prod. Recommended remediation: grant roles/datastore.user to serviceAccount:settlement-sa@acme-compute-prod.iam.gserviceaccount.com on project acme-data-prod."
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

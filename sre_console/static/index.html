@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CloudPulse — Multi-Project GCP SRE & Official RCA Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Outfit:wght@600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-base: #060a14;
+      --bg-card: rgba(15, 23, 42, 0.62);
+      --bg-card-hover: rgba(22, 33, 59, 0.78);
+      --border-subtle: rgba(148, 163, 184, 0.16);
+      --border-glow: rgba(56, 189, 248, 0.42);
+      --text-primary: #f8fafc;
+      --text-secondary: #94a3b8;
+      --accent-cyan: #38bdf8;
+      --accent-indigo: #6366f1;
+      --accent-emerald: #10b981;
+      --accent-rose: #f43f5e;
+      --accent-amber: #f59e0b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Inter', sans-serif;
+      background: var(--bg-base);
+      color: var(--text-primary);
+      min-height: 100vh;
+      line-height: 1.55;
+      overflow-x: hidden;
+    }
+    .glow {
+      position: fixed;
+      border-radius: 50%;
+      filter: blur(130px);
+      pointer-events: none;
+      z-index: 0;
+    }
+    .glow-1 { top: -120px; left: -100px; width: 480px; height: 480px; background: rgba(56, 189, 248, 0.14); }
+    .glow-2 { bottom: -140px; right: -80px; width: 520px; height: 520px; background: rgba(99, 102, 241, 0.15); }
+    .container {
+      position: relative;
+      z-index: 1;
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 2rem 1.5rem 4rem;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 1rem;
+      padding-bottom: 1.5rem;
+      border-bottom: 1px solid var(--border-subtle);
+      margin-bottom: 1.75rem;
+    }
+    h1, h2, h3 { font-family: 'Outfit', sans-serif; }
+    .brand h1 { font-size: 1.65rem; letter-spacing: -0.02em; }
+    .brand p { color: var(--text-secondary); font-size: 0.88rem; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.4rem 0.85rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      color: #a7f3d0;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 1.35rem;
+      margin-bottom: 1.5rem;
+    }
+    @media (max-width: 960px) { .grid-2 { grid-template-columns: 1fr; } }
+    .panel {
+      background: var(--bg-card);
+      backdrop-filter: blur(20px);
+      border: 1px solid var(--border-subtle);
+      border-radius: 18px;
+      padding: 1.35rem;
+    }
+    .panel-title {
+      font-size: 1.05rem;
+      margin-bottom: 0.35rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .panel-sub { font-size: 0.82rem; color: var(--text-secondary); margin-bottom: 1rem; }
+    .preset-list { display: grid; gap: 0.75rem; margin-bottom: 1rem; }
+    .preset-card {
+      padding: 0.85rem 1rem;
+      border-radius: 12px;
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+    .preset-info strong { font-size: 0.88rem; display: block; }
+    .preset-info span { font-size: 0.76rem; color: var(--text-secondary); font-family: 'JetBrains Mono', monospace; }
+    .btn-row { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+    button {
+      font-family: inherit;
+      font-size: 0.82rem;
+      font-weight: 600;
+      padding: 0.55rem 0.9rem;
+      border-radius: 10px;
+      border: 1px solid var(--border-subtle);
+      background: rgba(30, 41, 59, 0.85);
+      color: var(--text-primary);
+      cursor: pointer;
+      transition: all 0.18s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+    }
+    button:hover:not(:disabled) { border-color: var(--border-glow); transform: translateY(-1px); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary {
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.28), rgba(99, 102, 241, 0.38));
+      border-color: rgba(56, 189, 248, 0.45);
+    }
+    .btn-amber {
+      background: rgba(245, 158, 11, 0.18);
+      border-color: rgba(245, 158, 11, 0.42);
+      color: #fde68a;
+    }
+    .btn-approve {
+      background: rgba(16, 185, 129, 0.22);
+      border-color: rgba(16, 185, 129, 0.45);
+      color: #d1fae5;
+    }
+    .btn-reject {
+      background: rgba(244, 63, 94, 0.2);
+      border-color: rgba(244, 63, 94, 0.45);
+      color: #ffe4e6;
+    }
+    textarea, input[type="text"] {
+      width: 100%;
+      background: rgba(9, 14, 28, 0.82);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 0.75rem 0.9rem;
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 0.86rem;
+      margin-bottom: 0.75rem;
+    }
+    .output-box {
+      background: rgba(9, 14, 28, 0.88);
+      border: 1px solid var(--border-subtle);
+      border-radius: 14px;
+      padding: 1.15rem;
+      white-space: pre-wrap;
+      font-size: 0.86rem;
+      max-height: 520px;
+      overflow-y: auto;
+    }
+    .spinner {
+      width: 14px;
+      height: 14px;
+      border: 2px solid rgba(255, 255, 255, 0.25);
+      border-top-color: #fff;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .hitl-card {
+      padding: 1rem;
+      border-radius: 14px;
+      background: rgba(245, 158, 11, 0.08);
+      border: 1px solid rgba(245, 158, 11, 0.32);
+      margin-bottom: 0.85rem;
+    }
+    .mono { font-family: 'JetBrains Mono', monospace; font-size: 0.76rem; color: #93c5fd; }
+    .toast-err {
+      display: none;
+      padding: 0.85rem 1rem;
+      border-radius: 12px;
+      background: rgba(244, 63, 94, 0.16);
+      border: 1px solid rgba(244, 63, 94, 0.45);
+      color: #fecdd3;
+      margin-bottom: 1rem;
+      font-size: 0.85rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="glow glow-1"></div>
+  <div class="glow glow-2"></div>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <h1>CloudPulse SRE &amp; Official RCA Console</h1>
+        <p>Multi-Project GCP Troubleshooting (Cloud Run &bull; GKE &bull; GCE &bull; Cloud SQL &bull; Firestore) + ADK 2.x HITL</p>
+      </div>
+      <div class="btn-row">
+        <span class="pill" id="modePill">Connecting...</span>
+        <button onclick="refreshQueue()">Refresh Queue &amp; RCAs</button>
+      </div>
+    </header>
+
+    <div id="errBanner" class="toast-err"></div>
+
+    <div class="grid-2">
+      <section class="panel">
+        <div class="panel-title">
+          <h3>1-Click Multi-Project Incident Simulator &amp; Investigation</h3>
+        </div>
+        <p class="panel-sub">Test cross-project RCA generation or trigger a Human-in-the-Loop remediation pause without spinning up broken cloud apps.</p>
+        <div id="presetList" class="preset-list"></div>
+
+        <textarea id="promptInput" rows="4" placeholder="Describe cross-project GCP symptoms, a trace_id (e.g. trace-9941a), or ask for an Official SRE RCA..."></textarea>
+        <div class="btn-row">
+          <button class="btn-primary" id="runBtn" onclick="sendInvestigation()">
+            <span id="runSpinner" class="spinner" style="display:none"></span>
+            <span>Run Cross-Project Investigation</span>
+          </button>
+          <button id="downloadRcaBtn" style="display:none" onclick="downloadLatestRca()">Download Official RCA (.md)</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-title">
+          <h3>System Architecture Context Upload</h3>
+        </div>
+        <p class="panel-sub">Provide your multi-project topology (.md / .txt / Terraform) so investigations map blast radius accurately across sessions.</p>
+        <div class="btn-row" id="sampleArchButtons" style="margin-bottom:0.75rem;"></div>
+        <input type="text" id="archTitle" placeholder="Architecture Title (e.g. Acme Commerce Multi-Project Topology)" />
+        <input type="file" id="archFile" accept=".md,.txt,.tf,.yaml,.yml,.json" onchange="loadArchFile(event)" style="margin-bottom:0.65rem; font-size:0.8rem;" />
+        <textarea id="archContent" rows="5" placeholder="Paste Markdown architecture, Mermaid diagram, or project-to-service mapping..."></textarea>
+        <button class="btn-primary" onclick="uploadArchitecture()">Save Architecture Context to Agent Memory</button>
+      </section>
+    </div>
+
+    <div class="grid-2">
+      <section class="panel">
+        <div class="panel-title">
+          <h3>Official SRE RCA &amp; Investigation Output</h3>
+          <span class="mono" id="activeSessionLabel"></span>
+        </div>
+        <div id="outputBox" class="output-box">Select a 1-click incident simulation above or enter a troubleshooting prompt to generate an Official SRE Root Cause Analysis.</div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-title">
+          <h3>Pending SRE Remediation Approvals (RequestInput HITL)</h3>
+          <span class="pill" id="pendingCount">0 Pending</span>
+        </div>
+        <p class="panel-sub">State-changing production actions pause here until approved or rejected by an SRE Lead.</p>
+        <div id="pendingContainer">No paused remediation sessions.</div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    let currentSessionId = null;
+    let latestRcaMarkdown = '';
+    let sampleArchs = [];
+    let pendingMap = {};
+
+    function setError(msg) {
+      const el = document.getElementById('errBanner');
+      el.textContent = msg || '';
+      el.style.display = msg ? 'block' : 'none';
+    }
+
+    function escapeHtml(s) {
+      return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    async function initConsole() {
+      try {
+        const res = await fetch('/api/presets');
+        const data = await res.json();
+        document.getElementById('modePill').textContent =
+          data.mode === 'agent_runtime' ? 'Vertex AI Agent Runtime Connected' : 'Local Embedded ADK Runner';
+
+        const presetEl = document.getElementById('presetList');
+        presetEl.innerHTML = (data.presets || []).map((p, idx) => `
+          <div class="preset-card">
+            <div class="preset-info">
+              <strong>${escapeHtml(p.incident_id)} — ${escapeHtml(p.title)}</strong>
+              <span>Trace: ${escapeHtml(p.trace_id)}</span>
+            </div>
+            <div class="btn-row">
+              <button onclick="usePreset(${idx}, false)">Diagnose + RCA</button>
+              <button class="btn-amber" onclick="usePreset(${idx}, true)">Diagnose + HITL Fix</button>
+            </div>
+          </div>
+        `).join('');
+        window._presets = data.presets || [];
+
+        sampleArchs = data.sample_architectures || [];
+        document.getElementById('sampleArchButtons').innerHTML = sampleArchs.map((a, i) =>
+          `<button onclick="fillSampleArch(${i})">Load Sample: ${escapeHtml(a.title)}</button>`
+        ).join('');
+      } catch (e) {
+        setError('Failed to load presets: ' + e.message);
+      }
+      await refreshQueue();
+    }
+
+    function usePreset(idx, withRemediation) {
+      const p = window._presets[idx];
+      if (!p) return;
+      currentSessionId = null;
+      document.getElementById('promptInput').value = withRemediation ? p.remediation_prompt : p.suggested_prompt;
+      sendInvestigation();
+    }
+
+    function fillSampleArch(idx) {
+      const a = sampleArchs[idx];
+      if (!a) return;
+      document.getElementById('archTitle').value = a.title;
+      document.getElementById('archContent').value = a.content;
+    }
+
+    function loadArchFile(ev) {
+      const file = ev.target.files?.[0];
+      if (!file) return;
+      document.getElementById('archTitle').value = file.name.replace(/\.[^.]+$/, '');
+      const reader = new FileReader();
+      reader.onload = () => { document.getElementById('archContent').value = String(reader.result || ''); };
+      reader.readAsText(file);
+    }
+
+    async function uploadArchitecture() {
+      const title = document.getElementById('archTitle').value.trim() || 'System Architecture';
+      const content = document.getElementById('archContent').value.trim();
+      if (!content) { setError('Paste or choose an architecture file first.'); return; }
+      await callChat({ message: 'Please ingest and summarize our system architecture topology.', architecture_title: title, architecture_content: content });
+    }
+
+    async function sendInvestigation() {
+      const msg = document.getElementById('promptInput').value.trim();
+      if (!msg) { setError('Enter an incident description or click a preset.'); return; }
+      await callChat({ message: msg, session_id: currentSessionId });
+    }
+
+    async function callChat(payload) {
+      setError('');
+      const btn = document.getElementById('runBtn');
+      const sp = document.getElementById('runSpinner');
+      btn.disabled = true;
+      sp.style.display = 'inline-block';
+      document.getElementById('outputBox').textContent = 'Running parallel Compute + Data/IAM SRE investigation across projects...';
+
+      try {
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Investigation request failed.');
+
+        currentSessionId = data.session_id;
+        document.getElementById('activeSessionLabel').textContent = 'Session: ' + currentSessionId.slice(0, 14);
+        const text = data.reply || data.rca_markdown || 'Completed.';
+        document.getElementById('outputBox').textContent = text;
+
+        if (text.includes('Official SRE Root Cause Analysis') || data.rca_markdown) {
+          latestRcaMarkdown = data.rca_markdown || text;
+          document.getElementById('downloadRcaBtn').style.display = 'inline-flex';
+        }
+        await refreshQueue();
+      } catch (e) {
+        setError(e.message);
+      } finally {
+        btn.disabled = false;
+        sp.style.display = 'none';
+      }
+    }
+
+    async function refreshQueue() {
+      try {
+        const res = await fetch('/api/pending');
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Failed to load queue.');
+        const items = data.pending || [];
+        document.getElementById('pendingCount').textContent = items.length + ' Pending';
+        pendingMap = {};
+        items.forEach(it => { pendingMap[it.session_id] = it; });
+
+        const box = document.getElementById('pendingContainer');
+        if (!items.length) {
+          box.innerHTML = '<p style="color:var(--text-secondary);font-size:0.85rem;">All caught up — no paused remediation requests awaiting sign-off.</p>';
+          return;
+        }
+        box.innerHTML = items.map(it => {
+          const p = it.payload || {};
+          const sid = escapeHtml(it.session_id);
+          return `
+            <div class="hitl-card">
+              <div style="display:flex;justify-content:space-between;margin-bottom:0.4rem;">
+                <strong>${escapeHtml(p.incident_id || 'INCIDENT')} &bull; ${escapeHtml(p.severity || 'SEV-2')}</strong>
+                <span class="mono">${escapeHtml(p.target_project || '')}</span>
+              </div>
+              <p style="font-size:0.84rem;margin-bottom:0.4rem;"><strong>Proposed Action:</strong> ${escapeHtml(p.proposed_remediation || it.message)}</p>
+              <p style="font-size:0.78rem;color:var(--text-secondary);margin-bottom:0.75rem;"><strong>Blast Radius:</strong> ${escapeHtml(p.blast_radius || 'Scoped rollback/update')}</p>
+              <div class="btn-row">
+                <button class="btn-approve" onclick="resolveHitl('${sid}', true)">Approve &amp; Execute</button>
+                <button class="btn-reject" onclick="resolveHitl('${sid}', false)">Reject Remediation</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+      } catch (e) {
+        setError('Queue refresh error: ' + e.message);
+      }
+    }
+
+    async function resolveHitl(sessionId, approved) {
+      const item = pendingMap[sessionId];
+      if (!item) return;
+      setError('');
+      try {
+        const res = await fetch('/api/action/' + encodeURIComponent(sessionId), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ interrupt_id: item.interrupt_id, approved: approved }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Failed to resume session.');
+        document.getElementById('outputBox').textContent = data.final_review;
+        await refreshQueue();
+      } catch (e) {
+        setError(e.message);
+      }
+    }
+
+    function downloadLatestRca() {
+      if (!latestRcaMarkdown) return;
+      const blob = new Blob([latestRcaMarkdown], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'Official-SRE-RCA.md';
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    document.addEventListener('DOMContentLoaded', initConsole);
+  </script>
+</body>
+</html>
