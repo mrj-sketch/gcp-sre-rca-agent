@@ -24,6 +24,7 @@ from google.genai import types
 from opentelemetry import trace
 
 from app.safety_plugin import scrub_sensitive_text
+from app.structured_logging import get_sre_logger
 from app.telemetry_store import (
     DEFAULT_ARCHITECTURE_DOC,
     PROJECTS_CATALOG,
@@ -36,6 +37,7 @@ from app.telemetry_store import (
 )
 
 tracer = trace.get_tracer("gcp_sre_rca_agent.tools")
+tools_logger = get_sre_logger("gcp_sre_rca_agent.tools")
 
 
 async def ingest_architecture_doc(
@@ -132,6 +134,13 @@ def query_project_logs(
             query_filter=query_filter,
         )
         span.set_attribute("sre.result_status", result.get("status", "unknown"))
+        tools_logger.info(
+            "sre_tool_query_project_logs",
+            project_id=project_id,
+            service_or_resource=service_or_resource,
+            severity=severity,
+            result_status=result.get("status", "unknown"),
+        )
         if tool_context is not None and result.get("status") == "success":
             queried = list(tool_context.state.get("temp:queried_projects") or [])
             if project_id not in queried:
@@ -243,6 +252,12 @@ async def save_official_rca_artifact(
     )
     tool_context.state["user:recent_rcas"] = recent[-20:]
     tool_context.state["user:latest_rca_markdown"] = sanitized_md
+    tools_logger.info(
+        "sre_tool_save_official_rca_artifact",
+        incident_id=clean_id,
+        severity=severity,
+        artifact_filename=filename,
+    )
 
     return {
         "status": "success",

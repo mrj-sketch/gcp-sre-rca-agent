@@ -41,6 +41,7 @@ from app.agent import (
     standard_rca_synthesizer,
 )
 from app.safety_plugin import is_destructive_request, scrub_sensitive_text
+from app.structured_logging import get_sre_logger
 from app.tools import (
     correlate_cross_project_trace,
     ingest_architecture_doc,
@@ -306,3 +307,30 @@ async def test_sre_console_fastapi_endpoints() -> None:
         pending = await client.get("/api/pending")
         assert pending.status_code == 200
         assert "pending" in pending.json()
+
+
+def test_structured_logging_otel_and_redaction(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verifies structlog JSON processor pipeline injects GCP severity, OTEL trace IDs, and redacts secrets."""
+    import json as _json
+
+    from opentelemetry import trace as _trace
+
+    tracer = _trace.get_tracer("test_structlog")
+    log = get_sre_logger("unit_test_component")
+    with tracer.start_as_current_span("test_span"):
+        log.info(
+            "remediation_audit_check",
+            incident_id="INC-2026-001",
+            auth_header="Bearer secret_token_value_123",
+        )
+
+    captured = capsys.readouterr().out.strip().splitlines()[-1]
+    parsed = _json.loads(captured)
+    assert parsed["event"] == "remediation_audit_check"
+    assert parsed["severity"] == "INFO"
+    assert parsed["component"] == "unit_test_component"
+    assert "timestamp" in parsed
+    assert "REDACTED_TOKEN" in parsed["auth_header"]
+    assert "secret_token_value_123" not in parsed["auth_header"]

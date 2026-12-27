@@ -57,6 +57,7 @@ from app.safety_plugin import (
     is_destructive_request,
     scrub_sensitive_text,
 )
+from app.structured_logging import get_sre_logger
 from app.telemetry_store import DEFAULT_ARCHITECTURE_DOC
 from app.tools import (
     correlate_cross_project_trace,
@@ -73,10 +74,11 @@ from app.tools import (
 # - Tier 2 (WORKHORSE_TIER_MODEL): Balanced tool-calling tier for parallel log/metric/trace investigators & routine advisories
 # - Tier 3 (REASONING_TIER_MODEL): Deep reasoning Pro tier dynamically routed for multi-project / SEV-1 5-Whys RCA synthesis
 FAST_TIER_MODEL = os.getenv("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite")
-WORKHORSE_TIER_MODEL = os.getenv("GEMINI_INVESTIGATOR_MODEL", "gemini-2.5-flash")
+WORKHORSE_TIER_MODEL = os.getenv("GEMINI_INVESTIGATOR_MODEL", "gemini-3.5-flash")
 REASONING_TIER_MODEL = os.getenv("GEMINI_REASONING_MODEL", "gemini-3.1-pro-preview")
 MODEL = WORKHORSE_TIER_MODEL
 SKILLS_DIR = Path(__file__).resolve().parent / "skills"
+sre_logger = get_sre_logger("gcp_sre_rca_agent.workflow")
 
 _GEN_CONFIG = types.GenerateContentConfig(
     temperature=0.1,
@@ -514,17 +516,11 @@ def route_synthesis_by_complexity(node_input: dict[str, Any], ctx: Context) -> E
     route_key, selected_model, reason = _assess_incident_complexity(
         node_input, incident_req
     )
-    print(
-        json.dumps(
-            {
-                "severity": "INFO",
-                "event": "strategic_model_tier_routing",
-                "route": route_key,
-                "selected_model": selected_model,
-                "reason": reason,
-            }
-        ),
-        flush=True,
+    sre_logger.info(
+        "strategic_model_tier_routing",
+        route=route_key,
+        selected_model=selected_model,
+        reason=reason,
     )
     return Event(
         output=synthesis_prompt,
@@ -653,14 +649,13 @@ def format_and_route_rca(node_input: Any, ctx: Context) -> Generator[Event, None
         "user:recent_rcas": recent[-20:],
     }
 
-    log_entry = {
-        "severity": "INFO",
-        "event": "official_rca_generated",
-        "incident_id": incident_id,
-        "incident_severity": rca_dict.get("severity"),
-        "remediation_requested": remediation_requested,
-    }
-    print(json.dumps(log_entry), flush=True)
+    sre_logger.info(
+        "official_rca_generated",
+        incident_id=incident_id,
+        incident_severity=rca_dict.get("severity"),
+        remediation_requested=remediation_requested,
+        synthesis_model=ctx.state.get("selected_synthesis_model", WORKHORSE_TIER_MODEL),
+    )
 
     route = "NEEDS_APPROVAL" if remediation_requested else "COMPLETE"
     if not remediation_requested:
@@ -787,18 +782,22 @@ def process_remediation_decision(
             f"Official RCA `{incident_id}` logged as manual follow-up."
         )
 
-    print(
-        json.dumps(
-            {
-                "severity": "INFO" if approved else "WARNING",
-                "event": "sre_remediation_decision",
-                "incident_id": incident_id,
-                "approved": approved,
-                "target_project": target_project,
-            }
-        ),
-        flush=True,
-    )
+    if approved:
+        sre_logger.info(
+            "sre_remediation_decision",
+            incident_id=incident_id,
+            approved=True,
+            target_project=target_project,
+            proposed_remediation=proposed,
+        )
+    else:
+        sre_logger.warning(
+            "sre_remediation_decision",
+            incident_id=incident_id,
+            approved=False,
+            target_project=target_project,
+            approver_note=approver_note,
+        )
 
     yield _model_text_event(outcome_summary)
     yield Event(

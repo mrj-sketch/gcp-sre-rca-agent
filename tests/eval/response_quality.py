@@ -52,7 +52,7 @@ def evaluate(instance):
     prompt += f"Full Agent Trace: {instance.get('agent_data', '')}\n"
 
     response = _client().models.generate_content(
-        model=os.getenv("EVAL_JUDGE_MODEL", "gemini-2.5-flash"),
+        model=os.getenv("EVAL_JUDGE_MODEL", "gemini-3.5-flash"),
         contents=prompt,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
