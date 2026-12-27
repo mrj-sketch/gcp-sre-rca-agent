@@ -23,14 +23,16 @@ Modern enterprise Google Cloud deployments split workloads across isolated proje
 ```mermaid
 flowchart TD
     User["On-Call Engineer<br/>(Gemini Enterprise / SRE Console UI / A2A)"] --> Intake["intake_router<br/>(Secret Scrubbing + Destructive Guard + Intent Router)"]
-    Intake -->|"ONBOARDING<br/>(Arch Upload / Simulator / Capabilities)"| Onboard["onboarding_agent<br/>(ingest_architecture_doc + PreloadMemoryTool)"]
-    Intake -->|"INVESTIGATE<br/>(Parallel Fan-Out)"| Comp["compute_investigator<br/>(Cloud Run / GKE / GCE + SkillToolset)"]
-    Intake -->|"INVESTIGATE<br/>(Parallel Fan-Out)"| Data["data_iam_investigator<br/>(Cloud SQL / Firestore / IAM + SkillToolset)"]
+    Intake -->|"ONBOARDING<br/>(Fast Lite Tier)"| Onboard["onboarding_agent<br/>(gemini-3.5-flash-lite + PreloadMemoryTool)"]
+    Intake -->|"INVESTIGATE<br/>(Parallel Flash Tier)"| Comp["compute_investigator<br/>(gemini-2.5-flash + SkillToolset)"]
+    Intake -->|"INVESTIGATE<br/>(Parallel Flash Tier)"| Data["data_iam_investigator<br/>(gemini-2.5-flash + SkillToolset)"]
     Comp --> Join["JoinNode: merge_findings"]
     Data --> Join
-    Join --> Prep["prepare_synthesis_prompt<br/>(+ Stored user:system_architecture)"]
-    Prep --> Synth["rca_synthesizer<br/>(OfficialRcaReport Schema + Memory Bank Callback)"]
-    Synth --> Format["format_and_route_rca<br/>(Renders Official SRE RCA Markdown)"]
+    Join --> TierRouter["route_synthesis_by_complexity<br/>(Dynamic Model Tier Router)"]
+    TierRouter -->|"DEEP_PRO_TIER<br/>(Multi-Project / SEV-1)"| ProSynth["deep_rca_synthesizer<br/>(gemini-3.1-pro-preview)"]
+    TierRouter -->|"STANDARD_FLASH_TIER<br/>(Single-Service Advisory)"| StdSynth["standard_rca_synthesizer<br/>(gemini-2.5-flash)"]
+    ProSynth --> Format["format_and_route_rca<br/>(Renders Official SRE RCA Markdown)"]
+    StdSynth --> Format
     Format -->|"COMPLETE<br/>(Read-Only RCA)"| Done["finalize_read_only_rca"]
     Format -->|"NEEDS_APPROVAL<br/>(Remediation Requested)"| HITL["request_sre_approval<br/>(ADK RequestInput Pause)"]
     HITL -->|"SRE Lead Approve / Reject<br/>(SRE Console UI)"| Exec["process_remediation_decision<br/>(Appends Audit Trail to RCA)"]
@@ -42,7 +44,7 @@ flowchart TD
 | :--- | :--- |
 | **Tool & Interface Design** | 6 typed tools in `app/tools.py` returning structured dicts on bad input/no match; native ADK **`SkillToolset`** loading 4 Apache-2.0 `SKILL.md` runbooks (`app/skills/`); **A2A v0.3/1.0 Agent Card** (`/a2a/app/.well-known/agent-card.json`); standalone **FastAPI SRE Incident Console** (`sre_console/`). |
 | **Context & Memory** | **`VertexAiMemoryBankService`** (`PreloadMemoryTool` + `after_agent_callback`), persistent `user:` **ADK Artifacts** (`user:system_architecture.md`, `user:RCA-<ID>.md`), `EventsCompactionConfig(token_threshold=32000)`, and `static_instruction` prefix caching. |
-| **Orchestration & Logic** | ADK 2.x **`Workflow` graph** combining deterministic Python triage, **parallel specialist fan-out (`JoinNode`)**, Pydantic `output_schema` synthesis, **`RequestInput` HITL** (`ResumabilityConfig(is_resumable=True)`), and runner-wide **`SreSafetyPlugin`** (`BasePlugin`) secret redaction & destructive-command blocking. |
+| **Orchestration & Logic** | ADK 2.x **`Workflow` graph** combining deterministic Python triage, **3-tier strategic model routing** (`gemini-3.5-flash-lite` for onboarding & compaction, `gemini-2.5-flash` for parallel tool-heavy investigators & localized advisories, and dynamic complexity routing to `gemini-3.1-pro-preview` for multi-project / `SEV-1` 5-Whys synthesis), **parallel specialist fan-out (`JoinNode`)**, **`RequestInput` HITL**, and runner-wide **`SreSafetyPlugin`** guardrails. |
 | **Observability & Tracing** | Custom **OpenTelemetry** spans (`sre.query_project_logs`, `sre.correlate_cross_project_trace`, `sre.inspect_resource_health`), `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=EVENT_ONLY`, optional **`BigQueryAgentAnalyticsPlugin`**, structured JSON audit logs, `pytest` unit/integration/HITL tests, and **LLM-as-a-Judge** `tests/eval/` suite. |
 | **Infrastructure & CI/CD** | Complete **Terraform** (`deployment/terraform/single-project` & `deployment/terraform/cicd` with Workload Identity Federation), **GitHub Actions CI/CD** (`.github/workflows/pr_checks.yaml`, `staging.yaml`, `deploy-to-prod.yaml`), non-root `Dockerfile` (`uid 10001`), and Cloud Run + IAP frontend Dockerfile (`sre_console/Dockerfile`). |
 

@@ -25,11 +25,20 @@ from google.adk.skills import load_skill_from_dir
 from google.adk.tools.skill_toolset import SkillToolset
 
 from app.agent import (
+    FAST_TIER_MODEL,
+    REASONING_TIER_MODEL,
     SKILLS_DIR,
+    WORKHORSE_TIER_MODEL,
+    _assess_incident_complexity,
     _classify_request,
     app,
+    compute_investigator,
+    data_iam_investigator,
+    deep_rca_synthesizer,
+    onboarding_agent,
     render_official_rca_markdown,
     root_agent,
+    standard_rca_synthesizer,
 )
 from app.safety_plugin import is_destructive_request, scrub_sensitive_text
 from app.tools import (
@@ -64,6 +73,45 @@ def test_app_and_root_agent_wiring() -> None:
     assert app.resumability_config.is_resumable is True
     assert app.events_compaction_config is not None
     assert any(p.name == "sre_safety_plugin" for p in (app.plugins or []))
+
+
+def test_strategic_model_tier_routing() -> None:
+    """Verifies 3-tier model allocation (flash-lite, flash, pro) and dynamic complexity routing."""
+    assert len({FAST_TIER_MODEL, WORKHORSE_TIER_MODEL, REASONING_TIER_MODEL}) == 3
+
+    def _model_id(agent_obj: object) -> str:
+        m = getattr(agent_obj, "model", "")
+        return str(getattr(m, "model", m))
+
+    assert _model_id(onboarding_agent) == FAST_TIER_MODEL
+    assert _model_id(compute_investigator) == WORKHORSE_TIER_MODEL
+    assert _model_id(data_iam_investigator) == WORKHORSE_TIER_MODEL
+    assert _model_id(standard_rca_synthesizer) == WORKHORSE_TIER_MODEL
+    assert _model_id(deep_rca_synthesizer) == REASONING_TIER_MODEL
+
+    # Complex multi-project / critical cascade routes to Pro reasoning tier
+    pro_route, pro_model, _ = _assess_incident_complexity(
+        {
+            "compute_investigator": {
+                "projects_inspected": ["acme-edge-prod", "acme-compute-prod"]
+            },
+            "data_iam_investigator": {"projects_inspected": ["acme-data-prod"]},
+        },
+        "HTTP 503 checkout outage on trace-9941a",
+    )
+    assert pro_route == "DEEP_PRO_TIER"
+    assert pro_model == REASONING_TIER_MODEL
+
+    # Localized single-project warning routes to cost-efficient Flash tier
+    std_route, std_model, _ = _assess_incident_complexity(
+        {
+            "compute_investigator": {"projects_inspected": ["acme-compute-prod"]},
+            "data_iam_investigator": {"projects_inspected": []},
+        },
+        "Minor elevated latency warning on dev worker",
+    )
+    assert std_route == "STANDARD_FLASH_TIER"
+    assert std_model == WORKHORSE_TIER_MODEL
 
 
 def test_runtime_skills_load_cleanly() -> None:

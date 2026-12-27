@@ -35,6 +35,7 @@ from google.adk.agents.callback_context import CallbackContext
 from google.adk.agents.context import Context
 from google.adk.apps import App
 from google.adk.apps.app import EventsCompactionConfig, ResumabilityConfig
+from google.adk.apps.llm_event_summarizer import LlmEventSummarizer
 from google.adk.events import RequestInput
 from google.adk.events.event import Event
 from google.adk.events.event_actions import EventActions
@@ -67,12 +68,19 @@ from app.tools import (
     trigger_incident_simulation,
 )
 
-MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+# Strategic 3-Tier Model Routing (optimizing cost, latency, and reasoning depth):
+# - Tier 1 (FAST_TIER_MODEL): Sub-second, low-cost tier for onboarding, metadata/ingestion, and history compaction
+# - Tier 2 (WORKHORSE_TIER_MODEL): Balanced tool-calling tier for parallel log/metric/trace investigators & routine advisories
+# - Tier 3 (REASONING_TIER_MODEL): Deep reasoning Pro tier dynamically routed for multi-project / SEV-1 5-Whys RCA synthesis
+FAST_TIER_MODEL = os.getenv("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite")
+WORKHORSE_TIER_MODEL = os.getenv("GEMINI_INVESTIGATOR_MODEL", "gemini-2.5-flash")
+REASONING_TIER_MODEL = os.getenv("GEMINI_REASONING_MODEL", "gemini-3.1-pro-preview")
+MODEL = WORKHORSE_TIER_MODEL
 SKILLS_DIR = Path(__file__).resolve().parent / "skills"
 
 _GEN_CONFIG = types.GenerateContentConfig(
     temperature=0.1,
-    http_options=types.HttpOptions(timeout=45_000),
+    http_options=types.HttpOptions(timeout=60_000),
 )
 
 
@@ -351,7 +359,7 @@ def intake_router(node_input: Any, ctx: Context) -> Generator[Event, None, None]
 onboarding_agent = LlmAgent(
     name="onboarding_agent",
     model=Gemini(
-        model=MODEL,
+        model=FAST_TIER_MODEL,
         retry_options=types.HttpRetryOptions(attempts=3),
     ),
     generate_content_config=_GEN_CONFIG,
@@ -382,7 +390,7 @@ onboarding_agent = LlmAgent(
 compute_investigator = LlmAgent(
     name="compute_investigator",
     model=Gemini(
-        model=MODEL,
+        model=WORKHORSE_TIER_MODEL,
         retry_options=types.HttpRetryOptions(attempts=3),
     ),
     generate_content_config=_GEN_CONFIG,
@@ -413,7 +421,7 @@ compute_investigator = LlmAgent(
 data_iam_investigator = LlmAgent(
     name="data_iam_investigator",
     model=Gemini(
-        model=MODEL,
+        model=WORKHORSE_TIER_MODEL,
         retry_options=types.HttpRetryOptions(attempts=3),
     ),
     generate_content_config=_GEN_CONFIG,
@@ -444,38 +452,125 @@ data_iam_investigator = LlmAgent(
 merge_findings = JoinNode(name="merge_findings")
 
 
-def prepare_synthesis_prompt(node_input: dict[str, Any], ctx: Context) -> str:
-    """Combines parallel Compute + Data/IAM specialist findings with stored architecture context."""
+def _assess_incident_complexity(
+    findings: dict[str, Any], incident_req: str
+) -> tuple[str, str, str]:
+    """Selects the optimal synthesis model tier ('DEEP_PRO_TIER' vs 'STANDARD_FLASH_TIER')."""
+    projects: set[str] = set()
+    traces: set[str] = set()
+    combined_blob = json.dumps(findings, default=str) + " " + (incident_req or "")
+
+    for branch_val in findings.values():
+        data = (
+            branch_val.model_dump()
+            if isinstance(branch_val, BaseModel)
+            else (branch_val if isinstance(branch_val, dict) else {})
+        )
+        for p in data.get("projects_inspected") or []:
+            if p:
+                projects.add(str(p))
+        for t in data.get("correlated_traces") or []:
+            if t:
+                traces.add(str(t))
+
+    high_stakes_markers = (
+        "fatal",
+        "critical",
+        "permission_denied",
+        "oomkilled",
+        "503",
+        "504",
+        "max_connections",
+        "sev-1",
+    )
+    has_critical_cascade = any(m in combined_blob.lower() for m in high_stakes_markers)
+
+    if len(projects) >= 2 or bool(traces) or has_critical_cascade:
+        reason = (
+            f"Multi-project or critical cascade detected ({len(projects)} projects, "
+            f"critical={has_critical_cascade}) -> routing to Pro reasoning tier ({REASONING_TIER_MODEL})."
+        )
+        return "DEEP_PRO_TIER", REASONING_TIER_MODEL, reason
+
+    reason = (
+        f"Localized single-service incident ({len(projects)} project) -> "
+        f"routing to cost-efficient Flash tier ({WORKHORSE_TIER_MODEL})."
+    )
+    return "STANDARD_FLASH_TIER", WORKHORSE_TIER_MODEL, reason
+
+
+def route_synthesis_by_complexity(node_input: dict[str, Any], ctx: Context) -> Event:
+    """Combines parallel findings and dynamically routes between Pro and Flash synthesis tiers."""
     incident_req = ctx.state.get("current_incident_request", "")
     arch_doc = ctx.state.get("user:system_architecture") or DEFAULT_ARCHITECTURE_DOC
     serialized_findings = json.dumps(node_input, indent=2, default=str)
-    return (
+    synthesis_prompt = (
         f"## Original Incident Request\n{incident_req}\n\n"
         f"## System Architecture Context\n{arch_doc}\n\n"
         f"## Parallel Specialist Investigation Findings\n```json\n{serialized_findings}\n```\n\n"
         "Synthesize these cross-project findings into a complete, accurate `OfficialRcaReport`."
     )
 
+    route_key, selected_model, reason = _assess_incident_complexity(
+        node_input, incident_req
+    )
+    print(
+        json.dumps(
+            {
+                "severity": "INFO",
+                "event": "strategic_model_tier_routing",
+                "route": route_key,
+                "selected_model": selected_model,
+                "reason": reason,
+            }
+        ),
+        flush=True,
+    )
+    return Event(
+        output=synthesis_prompt,
+        actions=EventActions(
+            state_delta={
+                "selected_synthesis_tier": route_key,
+                "selected_synthesis_model": selected_model,
+                "model_routing_reason": reason,
+            },
+            route=route_key,
+        ),
+    )
 
-rca_synthesizer = LlmAgent(
-    name="rca_synthesizer",
-    model=Gemini(
-        model=MODEL,
-        retry_options=types.HttpRetryOptions(attempts=3),
-    ),
-    generate_content_config=_GEN_CONFIG,
-    static_instruction=(
-        "You are a Principal Google SRE Postmortem & Root Cause Analysis Author.\n"
-        "Given the parallel findings from `compute_investigator` and `data_iam_investigator` plus "
-        "the system architecture topology, produce a rigorous, blameless `OfficialRcaReport`.\n"
-        "Ensure:\n"
-        "- `utc_timeline` lists exact chronological UTC events across all affected GCP projects.\n"
-        "- `root_cause` pinpoints the exact underlying technical trigger (not merely downstream HTTP 503/504 symptoms).\n"
-        "- `five_whys` traces the causal chain from edge symptom down to architectural/process control gaps.\n"
-        "- `action_items` includes concrete 'Prevent', 'Detect', and 'Mitigate' items."
-    ),
-    output_schema=OfficialRcaReport,
-    after_agent_callback=save_session_to_memory_callback,
+
+_RCA_SYNTHESIZER_INSTRUCTION = (
+    "You are a Principal Google SRE Postmortem & Root Cause Analysis Author.\n"
+    "Given the parallel findings from `compute_investigator` and `data_iam_investigator` plus "
+    "the system architecture topology, produce a rigorous, blameless `OfficialRcaReport`.\n"
+    "Ensure:\n"
+    "- `utc_timeline` lists exact chronological UTC events across all affected GCP projects.\n"
+    "- `root_cause` pinpoints the exact underlying technical trigger (not merely downstream HTTP 503/504 symptoms).\n"
+    "- `five_whys` traces the causal chain from edge symptom down to architectural/process control gaps.\n"
+    "- `action_items` includes concrete 'Prevent', 'Detect', and 'Mitigate' items."
+)
+
+
+def _create_rca_synthesizer(name: str, model_name: str) -> LlmAgent:
+    """Factory building tier-specific RCA synthesizer agents (Pro vs. Flash)."""
+    return LlmAgent(
+        name=name,
+        model=Gemini(
+            model=model_name,
+            retry_options=types.HttpRetryOptions(attempts=3),
+        ),
+        generate_content_config=_GEN_CONFIG,
+        static_instruction=_RCA_SYNTHESIZER_INSTRUCTION,
+        output_schema=OfficialRcaReport,
+        after_agent_callback=save_session_to_memory_callback,
+    )
+
+
+deep_rca_synthesizer = _create_rca_synthesizer(
+    "deep_rca_synthesizer", REASONING_TIER_MODEL
+)
+standard_rca_synthesizer = _create_rca_synthesizer(
+    "standard_rca_synthesizer", WORKHORSE_TIER_MODEL
 )
 
 
@@ -739,10 +834,15 @@ root_agent = Workflow(
         ((compute_investigator, data_iam_investigator), merge_findings),
         (
             merge_findings,
-            prepare_synthesis_prompt,
-            rca_synthesizer,
-            format_and_route_rca,
+            route_synthesis_by_complexity,
+            {
+                "DEEP_PRO_TIER": deep_rca_synthesizer,
+                "STANDARD_FLASH_TIER": standard_rca_synthesizer,
+                DEFAULT_ROUTE: standard_rca_synthesizer,
+            },
         ),
+        (deep_rca_synthesizer, format_and_route_rca),
+        (standard_rca_synthesizer, format_and_route_rca),
         (
             format_and_route_rca,
             {
@@ -804,6 +904,7 @@ app = App(
     events_compaction_config=EventsCompactionConfig(
         token_threshold=32000,
         event_retention_size=6,
+        summarizer=LlmEventSummarizer(llm=Gemini(model=FAST_TIER_MODEL)),
     ),
     plugins=_init_plugins(),
 )
