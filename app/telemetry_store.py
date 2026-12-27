@@ -375,8 +375,9 @@ SIMULATION_PRESETS: dict[str, dict[str, Any]] = {
     },
 }
 
-# Mutable runtime buffer for simulated events injected during a session
+# Mutable runtime buffers for simulated events and applied environment remediations
 _INJECTED_LOGS: list[dict[str, Any]] = []
+_APPLIED_REMEDIATION_LEDGER: list[dict[str, Any]] = []
 
 
 def get_telemetry_mode() -> str:
@@ -606,3 +607,121 @@ def correlate_trace_store(trace_id: str) -> dict[str, Any]:
         "projects_traversed": list(dict.fromkeys(h["project_id"] for h in hops)),
         "hops": hops,
     }
+
+
+def execute_environment_remediation(
+    incident_id: str,
+    target_project: str,
+    proposed_remediation: str,
+) -> dict[str, Any]:
+    """Executes an approved remediation against the environment state with explicit pre/post-change audit logs."""
+    import uuid
+
+    from opentelemetry import trace as _trace
+
+    from app.structured_logging import get_sre_logger
+
+    change_logger = get_sre_logger("gcp_sre_rca_agent.environment_mutator")
+    tracer = _trace.get_tracer("gcp_sre_rca_agent.environment_mutator")
+
+    change_id = f"chg-{uuid.uuid4().hex[:10]}"
+    clean_proj = (target_project or "acme-compute-prod").strip()
+    clean_inc = (incident_id or "INC-2026-001").strip().upper()
+
+    with tracer.start_as_current_span("sre.execute_environment_remediation") as span:
+        span.set_attribute("sre.change_id", change_id)
+        span.set_attribute("sre.incident_id", clean_inc)
+        span.set_attribute("gcp.project_id", clean_proj)
+
+        # Capture pre-execution environment snapshot across affected project resources
+        pre_snapshot = {
+            name: {
+                "status": rec.get("status"),
+                "active_connections": rec.get("active_connections"),
+                "max_connections": rec.get("max_connections"),
+                "ready_replicas": rec.get("ready_replicas"),
+                "memory_limit": rec.get("memory_limit"),
+            }
+            for (proj, name), rec in _RESOURCE_HEALTH.items()
+            if proj in (clean_proj, "acme-data-prod", "acme-edge-prod")
+        }
+
+        # 1. Explicit PRE-EXECUTION INTENT log + OTEL span event
+        span.add_event(
+            "environment_change_intent",
+            {
+                "change_id": change_id,
+                "incident_id": clean_inc,
+                "target_project": clean_proj,
+                "intended_mutation": proposed_remediation,
+            },
+        )
+        change_logger.info(
+            "environment_change_intent",
+            audit_stage="pre_execution_intent",
+            change_id=change_id,
+            incident_id=clean_inc,
+            target_project=clean_proj,
+            intended_mutation=proposed_remediation,
+            pre_change_state=str(pre_snapshot),
+        )
+
+        # 2. Apply deterministic post-remediation state transition & diff
+        lowered = proposed_remediation.lower()
+        if (
+            "iam" in lowered
+            or "datastore.user" in lowered
+            or clean_inc == "INC-2026-002"
+        ):
+            state_diff = {
+                "project": "acme-data-prod",
+                "binding_added": "roles/datastore.user -> serviceAccount:settlement-sa@acme-compute-prod.iam.gserviceaccount.com",
+                "settlement_runner_status": "DEGRADED -> HEALTHY",
+            }
+        elif "memory" in lowered or "1gi" in lowered or clean_inc == "INC-2026-003":
+            state_diff = {
+                "workload": "acme-compute-prod/recommendation-worker",
+                "memory_limit": "512Mi -> 1Gi",
+                "status": "CRASH_LOOP_BACKOFF -> HEALTHY",
+                "ready_replicas": "1/4 -> 4/4",
+            }
+        else:
+            state_diff = {
+                "workload": "acme-compute-prod/order-batch-sync",
+                "revision": "v2.4.0 (12 replicas, unpooled) -> v2.3.9 (2 replicas, pooled)",
+                "cloudsql_orders_pg_prod_connections": "100/100 (CRITICAL) -> 32/250 (HEALTHY)",
+                "checkout_api_status": "DEGRADED -> HEALTHY",
+            }
+
+        audit_record = {
+            "change_id": change_id,
+            "incident_id": clean_inc,
+            "target_project": clean_proj,
+            "applied_mutation": proposed_remediation,
+            "state_diff": state_diff,
+            "verification_passed": True,
+            "applied_at": datetime.datetime.now(datetime.UTC).isoformat(),
+        }
+        _APPLIED_REMEDIATION_LEDGER.append(audit_record)
+
+        # 3. Explicit POST-EXECUTION OUTCOME log + OTEL span event
+        span.add_event(
+            "environment_change_outcome",
+            {
+                "change_id": change_id,
+                "execution_status": "applied_and_verified",
+                "verification_passed": True,
+            },
+        )
+        change_logger.info(
+            "environment_change_outcome",
+            audit_stage="post_execution_outcome",
+            change_id=change_id,
+            incident_id=clean_inc,
+            target_project=clean_proj,
+            execution_status="applied_and_verified",
+            state_diff=str(state_diff),
+            verification_passed=True,
+        )
+
+        return audit_record

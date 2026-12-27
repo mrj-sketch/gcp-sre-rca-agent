@@ -61,6 +61,14 @@ async def ingest_architecture_doc(
             }
 
         sanitized, redacted = scrub_sensitive_text(clean_content)
+        previous_title = tool_context.state.get("user:system_architecture_title")
+        tools_logger.info(
+            "architecture_mutation_intent",
+            audit_stage="pre_execution_intent",
+            title=clean_title,
+            previous_architecture_title=previous_title,
+            payload_bytes=len(clean_content),
+        )
         doc_markdown = f"# {clean_title}\n\n{sanitized}"
         tool_context.state["user:system_architecture"] = doc_markdown
         tool_context.state["user:system_architecture_title"] = clean_title
@@ -81,6 +89,15 @@ async def ingest_architecture_doc(
 
         span.set_attribute("sre.architecture.title", clean_title)
         span.set_attribute("sre.architecture.bytes", len(doc_markdown))
+        tools_logger.info(
+            "architecture_mutation_outcome",
+            audit_stage="post_execution_outcome",
+            title=clean_title,
+            artifact_filename="user:system_architecture.md",
+            artifact_version=artifact_version,
+            secrets_redacted=redacted,
+            outcome_status="persisted",
+        )
         return {
             "status": "success",
             "title": clean_title,
@@ -202,7 +219,20 @@ def trigger_incident_simulation(
     del tool_context
     with tracer.start_as_current_span("sre.trigger_incident_simulation") as span:
         span.set_attribute("sre.scenario_id", scenario_id or "")
-        return inject_simulated_incident(scenario_id=scenario_id)
+        tools_logger.info(
+            "simulation_mutation_intent",
+            audit_stage="pre_execution_intent",
+            scenario_id=scenario_id,
+        )
+        result = inject_simulated_incident(scenario_id=scenario_id)
+        tools_logger.info(
+            "simulation_mutation_outcome",
+            audit_stage="post_execution_outcome",
+            scenario_id=scenario_id,
+            outcome_status=result.get("status", "unknown"),
+            injected_log_count=result.get("injected_log_count", 0),
+        )
+        return result
 
 
 async def save_official_rca_artifact(
@@ -230,6 +260,13 @@ async def save_official_rca_artifact(
 
     sanitized_md, _ = scrub_sensitive_text(clean_md)
     filename = f"user:RCA-{clean_id}.md"
+    tools_logger.info(
+        "rca_artifact_mutation_intent",
+        audit_stage="pre_execution_intent",
+        incident_id=clean_id,
+        severity=severity,
+        target_artifact=filename,
+    )
     version: int | None = None
     try:
         part = types.Part.from_bytes(
@@ -253,10 +290,13 @@ async def save_official_rca_artifact(
     tool_context.state["user:recent_rcas"] = recent[-20:]
     tool_context.state["user:latest_rca_markdown"] = sanitized_md
     tools_logger.info(
-        "sre_tool_save_official_rca_artifact",
+        "rca_artifact_mutation_outcome",
+        audit_stage="post_execution_outcome",
         incident_id=clean_id,
         severity=severity,
         artifact_filename=filename,
+        artifact_version=version,
+        outcome_status="saved",
     )
 
     return {

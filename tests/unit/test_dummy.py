@@ -40,8 +40,13 @@ from app.agent import (
     root_agent,
     standard_rca_synthesizer,
 )
-from app.safety_plugin import is_destructive_request, scrub_sensitive_text
+from app.safety_plugin import (
+    SreSafetyPlugin,
+    is_destructive_request,
+    scrub_sensitive_text,
+)
 from app.structured_logging import get_sre_logger
+from app.telemetry_store import execute_environment_remediation
 from app.tools import (
     correlate_cross_project_trace,
     ingest_architecture_doc,
@@ -334,3 +339,59 @@ def test_structured_logging_otel_and_redaction(
     assert "timestamp" in parsed
     assert "REDACTED_TOKEN" in parsed["auth_header"]
     assert "secret_token_value_123" not in parsed["auth_header"]
+
+
+@pytest.mark.asyncio
+async def test_pre_execution_intent_and_post_execution_outcome_audit(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verifies explicit pre-execution intent and post-execution outcome logs for tools & environment changes."""
+    import json as _json
+
+    plugin = SreSafetyPlugin()
+    tool_stub = SimpleNamespace(name="trigger_incident_simulation")
+    args = {"scenario_id": "db_pool_exhaustion"}
+    ctx_stub = SimpleNamespace(agent_name="onboarding_agent")
+
+    await plugin.before_tool_callback(
+        tool=tool_stub, tool_args=args, tool_context=ctx_stub
+    )
+    await plugin.after_tool_callback(
+        tool=tool_stub,
+        tool_args=args,
+        tool_context=ctx_stub,
+        result={"status": "success"},
+    )
+
+    audit = execute_environment_remediation(
+        incident_id="INC-2026-001",
+        target_project="acme-compute-prod",
+        proposed_remediation="Rollback order-batch-sync to v2.3.9 and raise max_connections to 250",
+    )
+    assert audit["verification_passed"] is True
+
+    lines = [
+        _json.loads(line)
+        for line in capsys.readouterr().out.strip().splitlines()
+        if line.strip().startswith("{")
+    ]
+    events = {entry["event"]: entry for entry in lines}
+    assert "tool_execution_intent" in events
+    assert events["tool_execution_intent"]["audit_stage"] == "pre_execution_intent"
+    assert "tool_execution_outcome" in events
+    assert events["tool_execution_outcome"]["audit_stage"] == "post_execution_outcome"
+    assert (
+        events["tool_execution_intent"]["action_correlation_id"]
+        == events["tool_execution_outcome"]["action_correlation_id"]
+    )
+    assert "environment_change_intent" in events
+    assert "pre_change_state" in events["environment_change_intent"]
+    assert "environment_change_outcome" in events
+    assert (
+        events["environment_change_outcome"]["execution_status"]
+        == "applied_and_verified"
+    )
+    assert (
+        events["environment_change_intent"]["change_id"]
+        == events["environment_change_outcome"]["change_id"]
+    )

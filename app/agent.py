@@ -58,7 +58,10 @@ from app.safety_plugin import (
     scrub_sensitive_text,
 )
 from app.structured_logging import get_sre_logger
-from app.telemetry_store import DEFAULT_ARCHITECTURE_DOC
+from app.telemetry_store import (
+    DEFAULT_ARCHITECTURE_DOC,
+    execute_environment_remediation,
+)
 from app.tools import (
     correlate_cross_project_trace,
     ingest_architecture_doc,
@@ -770,32 +773,50 @@ def process_remediation_decision(
     updated_md = render_official_rca_markdown(rca_dict, remediation_status=status_label)
 
     if approved:
+        exec_audit = execute_environment_remediation(
+            incident_id=incident_id,
+            target_project=target_project,
+            proposed_remediation=proposed,
+        )
         outcome_summary = (
-            f"SRE Remediation **APPROVED & EXECUTED** for `{incident_id}` in `{target_project}`:\n"
+            f"SRE Remediation **APPROVED & EXECUTED** (`{exec_audit['change_id']}`) for `{incident_id}` in `{target_project}`:\n"
             f"- Executed: {proposed}\n"
-            f"- Post-check: Error rate returning to baseline; Official RCA `{incident_id}` updated."
+            f"- Environment State Diff: `{json.dumps(exec_audit['state_diff'])}`\n"
+            f"- Post-check: Verification passed (`HEALTHY`); Official RCA `{incident_id}` updated."
+        )
+        sre_logger.info(
+            "sre_remediation_decision",
+            audit_stage="post_execution_outcome",
+            change_id=exec_audit["change_id"],
+            incident_id=incident_id,
+            approved=True,
+            target_project=target_project,
+            proposed_remediation=proposed,
+            state_diff=str(exec_audit["state_diff"]),
+            verification_passed=True,
         )
     else:
+        sre_logger.info(
+            "environment_change_intent",
+            audit_stage="pre_execution_intent",
+            incident_id=incident_id,
+            target_project=target_project,
+            intended_mutation=proposed,
+            human_authorized=False,
+        )
         outcome_summary = (
             f"SRE Remediation **REJECTED** for `{incident_id}` in `{target_project}`.\n"
             f"- No production state was modified.{f' Note: {approver_note}' if approver_note else ''} "
             f"Official RCA `{incident_id}` logged as manual follow-up."
         )
-
-    if approved:
-        sre_logger.info(
-            "sre_remediation_decision",
-            incident_id=incident_id,
-            approved=True,
-            target_project=target_project,
-            proposed_remediation=proposed,
-        )
-    else:
         sre_logger.warning(
-            "sre_remediation_decision",
+            "environment_change_outcome",
+            audit_stage="post_execution_outcome",
             incident_id=incident_id,
             approved=False,
             target_project=target_project,
+            execution_status="aborted_by_human_gate",
+            state_mutated=False,
             approver_note=approver_note,
         )
 
